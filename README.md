@@ -49,6 +49,7 @@ IC 95 % : bootstrap en rééchantillonnant les **IP sources** (les alertes d'une
 - **Reverse proxy** : `192.168.33.9` retransmet le trafic vers `192.168.33.8` ; ce trajet duplique les alertes entrantes, seul le trafic **entrant** est modélisé.
 - Le seuil choisi sur la validation (0,903) est conservateur sur la période de test ; un recalibrage périodique améliorerait le rappel.
 - Fichier 008 exclu : tempête de 27,9 M d'alertes TCP en 51 min sur une session défaillante (99,999 % de bruit, 9,7 M doublons).
+Analyse du trafic sortant (notebook 07) : un programme planifié sur le serveur applicatif depuis le 06/09/2024 (vérification de l'IP publique toutes les 5 min, contact de l'API Telegram) : indicateur de compromission non prouvé, hors du périmètre du modèle. Voir reports/constat_trafic_sortant.md
 
 ---
 
@@ -166,3 +167,23 @@ Autres technologies : PySpark, LightGBM, scikit-learn, PyTorch, Kafka, MongoDB, 
 | Naoures | IA / ML : modèles, évaluation, MLflow, DVC, pipeline Spark, scoring Kafka |
 | *(à compléter)* | Backend & Dashboard : plateforme web initiale (Next.js, Express, MongoDB) |
 | *(à compléter)* | Data & Pipeline |
+## Data lake (PySpark)
+
+Le data lake transforme les 193 Go de journaux Suricata (8 fichiers EVE JSON, mars 2024 → février 2025) en une table prête pour l'apprentissage, en trois couches.
+
+| Couche | Contenu | Pourquoi |
+|---|---|---|
+| **Bronze** | Événements `alert`, `flow` et `http` bruts, typés, en Parquet, partitionnés par date | Lire les 24 Go de chaque fichier une seule fois ; 193 Go de JSON deviennent 4,4 Go de Parquet (×44) |
+| **Silver** | Une ligne par flux alerté : labels v1/v2, signature la plus sévère, direction, indicateur de bruit | Dédoublonner et ramener les alertes au niveau du flux |
+| **Gold** | Variables de flux, profil d'hôte et texte HTTP du trafic entrant (981 662 alertes) | Table utilisée par les modèles du notebook 06 |
+
+### Choix techniques
+- **Schéma explicite + `DROPMALFORMED`** : Spark ne relit pas 24 Go pour deviner les types, et les lignes JSON tronquées en début de fichier sont ignorées.
+- **Bronze fichier par fichier, Silver et Gold sur l'union des 8 fichiers** : on peut reprendre le traitement après une coupure, sans remettre à zéro l'historique des IP entre deux fichiers.
+- **Profil d'hôte sur le passé strict** : calculé sur les 81,7 M flux, uniquement avec les heures strictement antérieures à l'alerte (jointure temporelle distribuée avec `last(ignorenulls)`), pour éviter toute fuite d'information.
+- **Fichier 008 exclu de l'entraînement** : 27,9 M alertes en 51 minutes sur un seul flux, une tempête d'anomalies TCP et non une attaque. Il reste dans le data lake mais est filtré grâce à la colonne `source_file`.
+- **Validation** : la table Gold a été comparée au prototype Pandas sur le fichier 001 : 100 % d'accord sur les labels et les variables.
+
+### Reproduire
+- Notebook : `notebooks/05_spark_lakehouse.ipynb` (Kaggle, environ 48 min pour la couche Bronze).
+- Sortie versionnée avec DVC : `data/gold_ml_entrant.parquet` → `py -m dvc pull`.
